@@ -113,7 +113,7 @@ namespace OutlookQuickFile
 
         // ------------------------------------------------------------------ update check
 
-        public const string AppVersion = "1.1.0";
+        public const string AppVersion = "1.1.1";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found
@@ -404,7 +404,16 @@ namespace OutlookQuickFile
                         var h = ho as Outlook.ConversationHeader;
                         if (h == null) continue;
                         foreach (object it in h.GetItems())
-                            if (ParentKey(it) == curKey && ids.Add(ComStr(it, "EntryID"))) list.Add(it);
+                        {
+                            // Whole thread: every email shown in it, wherever it lives (e.g. own replies in Sent Items).
+                            // Left out: drafts, and emails in folders Quick File does not list (Deleted Items, Junk, Outbox).
+                            string pk = ParentKey(it);
+                            if (pk != curKey && Folders.Get(pk) == null) continue;
+                            var tm = it as Outlook.MailItem;
+                            if (tm != null && !tm.Sent) continue;
+                            string tid = ComStr(it, "EntryID");
+                            if (tid != null && ids.Add(tid)) list.Add(it);
+                        }
                     }
                 }
             }
