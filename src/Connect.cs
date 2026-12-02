@@ -25,7 +25,10 @@ namespace OutlookQuickFile
         internal Outlook.NameSpace Ns;
         internal Settings Cfg;
         internal State St;
-        internal Classifier Model;
+        // Loaded on a background thread: reading it takes about a second, and Outlook switches off add-ins that start slowly.
+        System.Threading.Tasks.Task<Classifier> modelTask;
+        Classifier model;
+        internal Classifier Model { get { return model ?? (model = modelTask.Result); } }
         internal FolderCache Folders;
         Control ui;
         KeyboardHook hook;
@@ -65,12 +68,12 @@ namespace OutlookQuickFile
                 Ns = App.Session;
                 Cfg = Settings.Load();
                 St = State.Load();
-                Model = Classifier.Load(Paths.Model);
+                modelTask = System.Threading.Tasks.Task.Run(() => Classifier.Load(Paths.Model));
                 Folders = new FolderCache(Ns);
                 ui = new Control();
                 ui.CreateControl();
                 var h = ui.Handle; // force handle so BeginInvoke works
-                Log.Write("Connected. Model docs: " + Model.TotalDocs);
+                Log.Write("Connected");
                 // Enabled while Outlook is already running (mode 0): OnStartupComplete never fires, so start here.
                 if (ConnectMode != 1) Init();
             }
@@ -113,7 +116,7 @@ namespace OutlookQuickFile
 
         // ------------------------------------------------------------------ update check
 
-        public const string AppVersion = "1.1.2";
+        public const string AppVersion = "1.1.3";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found
@@ -154,7 +157,7 @@ namespace OutlookQuickFile
             {
                 CollectOwnAddresses();
                 Perf.Run(() => Folders.Build(Cfg));
-                Log.Write("Folder cache: " + Folders.All.Count + " folders");
+                Log.Write("Folder cache: " + Folders.All.Count + " folders. Model docs: " + Model.TotalDocs);
                 HookSentFolders();
                 CheckForUpdate();
                 if (!Model.LearnedFromHistory) StartLearning();
