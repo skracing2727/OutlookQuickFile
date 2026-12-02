@@ -152,6 +152,13 @@ namespace OutlookQuickFile
             refreshLink.TextAlign = ContentAlignment.MiddleRight; refreshLink.TabStop = false;
             refreshLink.LinkClicked += (s, e) => { try { fc.BeginBuild(cfg, null); } catch (Exception ex) { Log.Error("refresh folders", ex); } txt.Focus(); };
             title.Controls.Add(refreshLink);
+            if (Notice != null)
+            {
+                // A newer version exists: say so here every time, since the notice at start-up is easy to miss.
+                var n = new LinkLabel { Text = Notice, Dock = DockStyle.Right, AutoSize = false, Width = Ui.S(250), Font = small, TextAlign = ContentAlignment.MiddleRight, TabStop = false };
+                n.LinkClicked += (s, e) => { var a = NoticeAction; if (a != null) a(); };
+                title.Controls.Add(n);
+            }
             Action changed = () => { if (!IsDisposed) { ShowRefreshState(); if (!fc.Building) Refill(); } };
             fc.Changed += changed;
             FormClosed += (s, e) => fc.Changed -= changed;
@@ -179,6 +186,9 @@ namespace OutlookQuickFile
         }
 
         readonly LinkLabel refreshLink = new LinkLabel();
+        /// <summary>Shown as a link at the top of every popup when set (a newer version is available).</summary>
+        public static string Notice;
+        public static Action NoticeAction;
 
         void ShowRefreshState()
         {
@@ -422,6 +432,7 @@ namespace OutlookQuickFile
             flow.Controls.Add(lbl);
             if (undo != null) flow.Controls.Add(MakeLink("Undo", () => { Close(); undo(); }));
             if (open != null) flow.Controls.Add(MakeLink(openText, () => { Close(); open(); }));
+            if (ms <= 0) { flow.Controls.Add(MakeLink("Close", Close)); ms = int.MaxValue; } // stays until clicked
             Controls.Add(flow);
             AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
             timer.Interval = ms;
@@ -449,6 +460,10 @@ namespace OutlookQuickFile
                 Native.RECT r;
                 Rectangle area = owner != IntPtr.Zero && Native.GetWindowRect(owner, out r)
                     ? Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom) : Screen.PrimaryScreen.WorkingArea;
+                // A minimised window reports a place far off screen; the notice would then be invisible.
+                bool onScreen = false;
+                foreach (Screen sc in Screen.AllScreens) if (sc.WorkingArea.IntersectsWith(area)) { onScreen = true; area.Intersect(sc.WorkingArea); break; }
+                if (!onScreen || area.Width < 200 || area.Height < 100) area = Screen.PrimaryScreen.WorkingArea;
                 t.Left = area.Left + (area.Width - t.Width) / 2;
                 t.Top = area.Bottom - t.Height - Ui.S(60);
                 t.timer.Start();

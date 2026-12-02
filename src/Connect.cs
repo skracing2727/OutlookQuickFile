@@ -117,7 +117,7 @@ namespace OutlookQuickFile
 
         // ------------------------------------------------------------------ update check
 
-        public const string AppVersion = "1.1.5";
+        public const string AppVersion = "1.1.6";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found
@@ -144,8 +144,12 @@ namespace OutlookQuickFile
                     ui.BeginInvoke((MethodInvoker)(() =>
                     {
                         newVersion = latest.ToString();
-                        Toast.Show(ActiveHwnd(), "Quick File " + newVersion + " is available (you have " + AppVersion + ").", null,
-                            () => Guard("open page", () => System.Diagnostics.Process.Start(HomeUrl)), "Get it", 20000);
+                        Action get = () => Guard("open page", () => System.Diagnostics.Process.Start(HomeUrl));
+                        PickerForm.Notice = "Version " + newVersion + " is available - get it";
+                        PickerForm.NoticeAction = get;
+                        // Stays until clicked: a notice that fades is missed when Outlook is not being looked at.
+                        Toast.Show(ActiveHwnd(), "Quick File " + newVersion + " is available (you have " + AppVersion + ").", null, get, "Get it", 0);
+                        Log.Write("Update notice shown");
                     }));
                 }
                 catch (Exception ex) { Log.Write("Update check failed: " + ex.Message); }
