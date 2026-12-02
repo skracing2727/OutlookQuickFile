@@ -113,7 +113,7 @@ namespace OutlookQuickFile
 
         // ------------------------------------------------------------------ update check
 
-        public const string AppVersion = "1.1.1";
+        public const string AppVersion = "1.1.2";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found

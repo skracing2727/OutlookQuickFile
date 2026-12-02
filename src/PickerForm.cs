@@ -75,7 +75,7 @@ namespace OutlookQuickFile
             list.IntegralHeight = false;
             list.BorderStyle = BorderStyle.None;
             list.DrawItem += DrawRow;
-            list.DoubleClick += (s, e) => { if (mode == PickMode.Move && MoveNow != null) MoveInPlace(); else Accept(false); };
+            list.DoubleClick += (s, e) => Accept(false); // mouse works like Enter: move and close
             list.MouseDown += ListMouseDown;
             Controls.Add(list);
 
@@ -85,10 +85,10 @@ namespace OutlookQuickFile
             statusBar.WrapContents = false;
             moveBtn.Text = "Move"; moveBtn.Font = bold; moveBtn.FlatStyle = FlatStyle.Flat; moveBtn.FlatAppearance.BorderSize = 0;
             moveBtn.Size = new Size(Ui.S(120), Ui.S(32)); moveBtn.Margin = new Padding(0, 0, Ui.S(8), 0); moveBtn.TabStop = false;
-            moveBtn.Click += (s, e) => MoveInPlace();
+            moveBtn.Click += (s, e) => Accept(false);
             undoBtn.Text = "Undo"; undoBtn.FlatStyle = FlatStyle.Flat;
             undoBtn.Size = new Size(Ui.S(100), Ui.S(32)); undoBtn.Margin = new Padding(0, 0, Ui.S(14), 0); undoBtn.TabStop = false;
-            undoBtn.Click += (s, e) => UndoInPlace();
+            undoBtn.Click += (s, e) => UndoInPlace(); undoBtn.Visible = false; // the window closes after a move; undo is on the notice and the Undo key
             statusLbl.AutoSize = true; statusLbl.Font = bold;
             statusLbl.MaximumSize = new Size(Ui.S(380), Ui.S(22)); statusLbl.AutoEllipsis = true;
             statusLbl.Margin = new Padding(0, Ui.S(7), 0, 0);
