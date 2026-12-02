@@ -60,11 +60,155 @@ namespace OutlookQuickFile
                 }
                 catch (Exception ex) { Log.Error("walk store", ex); }
             }
+            // A full listing replaces a step-by-step one that was under way.
+            var after = onDone; onDone = null; stack = null; if (stepTimer != null) stepTimer.Stop();
+            Commit(all, started, true);
+            if (after != null) after();
+        }
+
+        /// <summary>Raised when the list was replaced or a listing started (for the popup's status line).</summary>
+        public event Action Changed;
+        public bool Building { get { return stack != null; } }
+
+        void Commit(List<FolderEntry> all, DateTime started, bool fresh)
+        {
             All = all;
-            ByKey = new Dictionary<string, FolderEntry>();
-            foreach (var e in all) ByKey[e.Key] = e;
+            var by = new Dictionary<string, FolderEntry>();
+            foreach (var e in all) by[e.Key] = e;
+            ByKey = by;
             Built = DateTime.Now;
-            Log.Write(string.Format("Folder cache: {0} folders in {1:0} ms", all.Count, (DateTime.Now - started).TotalMilliseconds));
+            if (fresh)
+            {
+                Log.Write(string.Format("Folder cache: {0} folders in {1:0} ms", all.Count, (DateTime.Now - started).TotalMilliseconds));
+                Save();
+            }
+            var c = Changed; if (c != null) c();
+        }
+
+        // ---- saved copy: the list from the last run is ready at once, before Outlook has been asked anything
+
+        public string SavePath;
+
+        void Save()
+        {
+            if (SavePath == null) return;
+            try
+            {
+                var sb = new System.Text.StringBuilder();
+                foreach (var e in All)
+                    sb.Append(e.Key).Append('\t').Append(e.StoreID).Append('\t').Append(e.Depth).Append('\t').Append(e.Suggestible ? '1' : '0')
+                      .Append('\t').Append(Clean(e.Name)).Append('\t').Append(Clean(e.Path)).Append('\n');
+                System.IO.File.WriteAllText(SavePath, sb.ToString(), System.Text.Encoding.UTF8);
+            }
+            catch (Exception ex) { Log.Error("save folder list", ex); }
+        }
+
+        static string Clean(string s) { return s.Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' '); }
+
+        public void LoadSaved()
+        {
+            try
+            {
+                if (SavePath == null || !System.IO.File.Exists(SavePath)) return;
+                var all = new List<FolderEntry>();
+                foreach (string line in System.IO.File.ReadAllLines(SavePath, System.Text.Encoding.UTF8))
+                {
+                    string[] p = line.Split('\t');
+                    if (p.Length != 6) continue;
+                    all.Add(new FolderEntry
+                    {
+                        Key = p[0], StoreID = p[1], Depth = int.Parse(p[2]), Suggestible = p[3] == "1", Name = p[4], Path = p[5],
+                        NameLower = p[4].ToLowerInvariant(), PathLower = p[5].ToLowerInvariant()
+                    });
+                }
+                if (all.Count > 0) Commit(all, DateTime.Now, false);
+            }
+            catch (Exception ex) { Log.Error("load folder list", ex); }
+        }
+
+        // ---- step-by-step listing: a few folders at a time between Outlook's own work, so Outlook never freezes
+
+        class Frame { public Outlook.MAPIFolder F; public string Parent, StoreID; public int Depth; public HashSet<string> Ex, NoSug; }
+        System.Windows.Forms.Timer stepTimer;
+        Stack<Frame> stack;
+        Queue<Outlook.Store> stores;
+        List<FolderEntry> pending;
+        HashSet<string> pNames;
+        Action onDone;
+        DateTime pStart;
+
+        public void BeginBuild(Settings cfg, Action done)
+        {
+            if (stack != null) { onDone += done; return; }
+            pending = new List<FolderEntry>();
+            pNames = new HashSet<string>(cfg.ExcludeFolderNames ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            stores = new Queue<Outlook.Store>();
+            foreach (Outlook.Store s in ns.Stores) stores.Enqueue(s);
+            stack = new Stack<Frame>();
+            onDone = done; pStart = DateTime.Now;
+            if (stepTimer == null) { stepTimer = new System.Windows.Forms.Timer { Interval = 15 }; stepTimer.Tick += (s, e) => Perf.Run(Step); }
+            stepTimer.Start();
+            var c = Changed; if (c != null) c();
+        }
+
+        void Step()
+        {
+            if (stack == null) { stepTimer.Stop(); return; }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (stack != null && sw.ElapsedMilliseconds < 25)
+            {
+                try
+                {
+                    if (stack.Count > 0) Visit(stack.Pop());
+                    else if (stores.Count > 0) OpenStore(stores.Dequeue());
+                    else
+                    {
+                        var d = onDone; onDone = null; stack = null; stepTimer.Stop();
+                        Commit(pending, pStart, true);
+                        if (d != null) d();
+                    }
+                }
+                catch (Exception ex) { Log.Error("folder step", ex); }
+            }
+        }
+
+        void OpenStore(Outlook.Store store)
+        {
+            if (store.ExchangeStoreType == Outlook.OlExchangeStoreType.olExchangePublicFolder) return;
+            var excluded = new HashSet<string>();
+            var noSuggest = new HashSet<string>();
+            foreach (var d in Excluded) { var id = DefaultId(store, d); if (id != null) excluded.Add(id); }
+            foreach (var d in NotSuggestible) { var id = DefaultId(store, d); if (id != null) noSuggest.Add(id); }
+            PushChildren(store.GetRootFolder(), store.DisplayName, store.StoreID, 1, excluded, noSuggest);
+        }
+
+        // Children go on the stack last-first, so folders come out in the same order as the all-at-once listing.
+        void PushChildren(Outlook.MAPIFolder f, string path, string storeId, int depth, HashSet<string> ex, HashSet<string> noSug)
+        {
+            var kids = new List<Outlook.MAPIFolder>();
+            foreach (Outlook.MAPIFolder c in f.Folders) kids.Add(c);
+            for (int i = kids.Count - 1; i >= 0; i--)
+                stack.Push(new Frame { F = kids[i], Parent = path, StoreID = storeId, Depth = depth, Ex = ex, NoSug = noSug });
+        }
+
+        void Visit(Frame fr)
+        {
+            string id, name;
+            try
+            {
+                id = fr.F.EntryID; name = fr.F.Name;
+                if (fr.Ex.Contains(id) || pNames.Contains(name)) return;
+                if (fr.F.DefaultItemType != Outlook.OlItemType.olMailItem) return;
+            }
+            catch { return; }
+            string path = fr.Parent + Sep + name;
+            pending.Add(new FolderEntry
+            {
+                Key = id, StoreID = fr.StoreID, Name = name, Path = path,
+                NameLower = name.ToLowerInvariant(), PathLower = path.ToLowerInvariant(),
+                Suggestible = !fr.NoSug.Contains(id), Depth = fr.Depth
+            });
+            try { PushChildren(fr.F, path, fr.StoreID, fr.Depth + 1, fr.Ex, fr.NoSug); } catch { }
         }
 
         static string DefaultId(Outlook.Store s, Outlook.OlDefaultFolders d)

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -69,7 +69,7 @@ namespace OutlookQuickFile
                 Cfg = Settings.Load();
                 St = State.Load();
                 modelTask = System.Threading.Tasks.Task.Run(() => Classifier.Load(Paths.Model));
-                Folders = new FolderCache(Ns);
+                Folders = new FolderCache(Ns) { SavePath = Paths.Folders };
                 ui = new Control();
                 ui.CreateControl();
                 var h = ui.Handle; // force handle so BeginInvoke works
@@ -94,6 +94,7 @@ namespace OutlookQuickFile
             try
             {
                 LoadKeys();
+                Folders.LoadSaved(); // last run's folder list, so the popup works at once
                 hook = new KeyboardHook(OnKey);
                 explorers = App.Explorers;
                 explorers.NewExplorer += e => explorerWatches.Add(new ExplorerWatch(this, e));
@@ -116,7 +117,7 @@ namespace OutlookQuickFile
 
         // ------------------------------------------------------------------ update check
 
-        public const string AppVersion = "1.1.3";
+        public const string AppVersion = "1.1.5";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found
@@ -156,16 +157,25 @@ namespace OutlookQuickFile
             try
             {
                 CollectOwnAddresses();
-                Perf.Run(() => Folders.Build(Cfg));
+                Folders.BeginBuild(Cfg, AfterFolders); // in small steps, so Outlook stays usable
+            }
+            catch (Exception ex) { Log.Error("DeferredStart", ex); }
+        }
+
+        void AfterFolders()
+        {
+            try
+            {
                 Log.Write("Folder cache: " + Folders.All.Count + " folders. Model docs: " + Model.TotalDocs);
                 HookSentFolders();
                 CheckForUpdate();
+                Log.TrimActions(90);
                 if (!Model.LearnedFromHistory) StartLearning();
                 var refresh = new Timer { Interval = 15 * 60 * 1000 };
-                refresh.Tick += (s, e) => { if (learner == null) SafeRebuildFolders(); try { HookSentFolders(); } catch (Exception ex) { Log.Error("hook sent", ex); } };
+                refresh.Tick += (s, e) => { try { if (learner == null) Folders.BeginBuild(Cfg, null); HookSentFolders(); } catch (Exception ex) { Log.Error("hook sent", ex); } };
                 refresh.Start();
             }
-            catch (Exception ex) { Log.Error("DeferredStart", ex); }
+            catch (Exception ex) { Log.Error("AfterFolders", ex); }
         }
 
         public void OnBeginShutdown(ref Array custom) { SaveAll(); }
@@ -471,7 +481,10 @@ namespace OutlookQuickFile
                         bool wasUnread = false;
                         if (Cfg.MarkReadOnMove)
                             try { wasUnread = (bool)ComGet(it, "UnRead"); if (wasUnread) { ComSet(it, "UnRead", false); ComCall(it, "Save"); } } catch { }
+                        string subj = ComStr(it, "Subject");
                         var moved = ComCall(it, "Move", folder);
+                        var from = src == null ? null : Folders.Get(src.EntryID);
+                        Log.Action("Moved", subj, (from != null ? from.Path : src != null ? src.Name : "?") + "  ->  " + target.Path);
                         if (f != null) Model.Learn(target.Key, f);
                         batch.Items.Add(new UndoItem
                         {
@@ -518,6 +531,8 @@ namespace OutlookQuickFile
                         var back = ComCall(item, "Move", Ns.GetFolderFromID(u.SrcKey, u.SrcStore));
                         if (u.WasUnread) try { ComSet(back, "UnRead", true); ComCall(back, "Save"); } catch { }
                         if (back != null) lastRestored.Add(back);
+                        var to = Folders.Get(u.SrcKey);
+                        Log.Action("Move undone", ComStr(back ?? item, "Subject"), b.Target.Path + "  ->  " + (to != null ? to.Path : "where it was"));
                         if (u.F != null) Model.Unlearn(b.Target.Key, u.F);
                         n++;
                     }
@@ -637,8 +652,10 @@ namespace OutlookQuickFile
                     string subj = ""; try { subj = m.Subject; } catch { }
                     res = Pick(PickMode.AfterSend, "File after sending: " + subj, sugg, orig != null);
                 }
-                if (res == null || res.KeepInSent) return;
-                if (res.DeleteSent) { SetProp(m, PropMoveTo, DeleteTag); return; }
+                string sentSubj = ""; try { sentSubj = m.Subject; } catch { }
+                if (res == null || res.KeepInSent) { Log.Action("Sent", sentSubj, "copy kept in Sent Items"); return; }
+                if (res.DeleteSent) { Log.Action("Sent", sentSubj, "copy put in Deleted Items"); SetProp(m, PropMoveTo, DeleteTag); return; }
+                Log.Action("Sent", sentSubj, "to be filed in " + res.Folder.Path + (res.MoveSent ? "" : " (original only)"));
 
                 if (res.MoveSent) SetProp(m, PropMoveTo, res.Folder.Key + "|" + res.Folder.StoreID);
                 if (res.MoveOriginal && orig != null && origFolder != res.Folder.Key)

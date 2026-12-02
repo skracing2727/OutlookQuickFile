@@ -133,6 +133,35 @@ namespace OutlookQuickFile
             }
         }
         public static void Error(string where, Exception ex) { Write("ERROR " + where + ": " + ex); }
+
+        // ---- record of what Quick File did (moves, undos, send choices), kept for a fixed number of days in actions.txt
+        static string ActionsPath { get { return Path.Combine(Paths.Dir, "actions.txt"); } }
+
+        public static void Action(string what, string subject, string detail)
+        {
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\t" + what + "\t" + Flat(subject) + "\t" + Flat(detail) + Environment.NewLine;
+            lock (gate) { try { File.AppendAllText(ActionsPath, line); } catch (Exception ex) { LastError = ex.GetType().Name + ": " + ex.Message; } }
+        }
+
+        static string Flat(string s) { return (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '); }
+
+        /// <summary>Drops lines older than the given number of days.</summary>
+        public static void TrimActions(int days)
+        {
+            lock (gate)
+            {
+                try
+                {
+                    if (!File.Exists(ActionsPath)) return;
+                    string cut = DateTime.Now.AddDays(-days).ToString("yyyy-MM-dd");
+                    string[] lines = File.ReadAllLines(ActionsPath);
+                    var keep = new System.Collections.Generic.List<string>();
+                    foreach (string l in lines) if (l.Length >= 10 && string.CompareOrdinal(l.Substring(0, 10), cut) >= 0) keep.Add(l);
+                    if (keep.Count != lines.Length) File.WriteAllLines(ActionsPath, keep);
+                }
+                catch (Exception ex) { Write("ERROR trim actions: " + ex.Message); }
+            }
+        }
     }
 
     static class Paths
@@ -143,6 +172,7 @@ namespace OutlookQuickFile
         public static string Settings { get { return Path.Combine(Dir, "settings.json"); } }
         public static string State { get { return Path.Combine(Dir, "state.json"); } }
         public static string Model { get { return Path.Combine(Dir, "model.txt"); } }
+        public static string Folders { get { return Path.Combine(Dir, "folders.txt"); } }
     }
 
     /// <summary>Thread-local keyboard hook on Outlook's UI thread (no global hotkeys).</summary>

@@ -147,6 +147,15 @@ namespace OutlookQuickFile
 
             title.Dock = DockStyle.Top; title.Height = Ui.S(28); title.Text = heading; title.Font = bold;
             title.TextAlign = ContentAlignment.MiddleLeft;
+            // Top right: says when the folder list is being updated; otherwise a link to update it now (for a folder that is missing).
+            refreshLink.Dock = DockStyle.Right; refreshLink.AutoSize = false; refreshLink.Width = Ui.S(170); refreshLink.Font = small;
+            refreshLink.TextAlign = ContentAlignment.MiddleRight; refreshLink.TabStop = false;
+            refreshLink.LinkClicked += (s, e) => { try { fc.BeginBuild(cfg, null); } catch (Exception ex) { Log.Error("refresh folders", ex); } txt.Focus(); };
+            title.Controls.Add(refreshLink);
+            Action changed = () => { if (!IsDisposed) { ShowRefreshState(); if (!fc.Building) Refill(); } };
+            fc.Changed += changed;
+            FormClosed += (s, e) => fc.Changed -= changed;
+            ShowRefreshState();
             Controls.Add(title);
 
             KeyDown += OnKey;
@@ -169,7 +178,29 @@ namespace OutlookQuickFile
             Top = Math.Max(wa.Top, Math.Min(Top, wa.Bottom - Height));
         }
 
+        readonly LinkLabel refreshLink = new LinkLabel();
+
+        void ShowRefreshState()
+        {
+            bool busy = fc.Building;
+            refreshLink.Text = busy ? "Updating folder list…" : "Refresh folder list";
+            refreshLink.LinkArea = busy ? new LinkArea(0, 0) : new LinkArea(0, refreshLink.Text.Length);
+            refreshLink.ForeColor = SystemColors.GrayText;
+        }
+
         void Refill()
+        {
+            string keep = list.SelectedIndex >= 0 && list.SelectedIndex < list.Items.Count ? ((Row)list.Items[list.SelectedIndex]).E.Key : null;
+            RefillCore();
+            // Keep the highlighted folder when the list is rebuilt behind the user's back (folder list updated).
+            if (keep != null && sameQuery == txt.Text)
+                for (int i = 0; i < list.Items.Count; i++)
+                    if (((Row)list.Items[i]).E.Key == keep) { list.SelectedIndex = i; break; }
+            sameQuery = txt.Text;
+        }
+        string sameQuery;
+
+        void RefillCore()
         {
             string q = txt.Text.Trim().ToLowerInvariant();
             rows.Clear();
