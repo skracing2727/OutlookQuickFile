@@ -140,6 +140,7 @@ namespace OutlookQuickFile
         public void BeginBuild(Settings cfg, Action done)
         {
             if (stack != null) { onDone += done; return; }
+            lastCfg = cfg;
             pending = new List<FolderEntry>();
             pNames = new HashSet<string>(cfg.ExcludeFolderNames ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             stores = new Queue<Outlook.Store>();
@@ -242,6 +243,44 @@ namespace OutlookQuickFile
             }
             catch { }
         }
+
+        /// <summary>Creates a mail folder inside the given one and adds it to the list at once.
+        /// If a folder of that name is already there, that one is returned and nothing is created.</summary>
+        public FolderEntry CreateChild(FolderEntry parent, string name, out bool existed)
+        {
+            existed = false;
+            name = (name ?? "").Trim();
+            if (name.Length == 0) throw new ArgumentException("The folder needs a name.");
+            var pf = Open(parent);
+            Outlook.MAPIFolder made = null;
+            foreach (Outlook.MAPIFolder c in pf.Folders)
+                if (string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)) { made = c; existed = true; break; }
+            if (made == null) made = pf.Folders.Add(name, Type.Missing);
+
+            string id = made.EntryID;
+            var known = Get(id);
+            if (known != null) return known;
+            string realName = made.Name, path = parent.Path + Sep + realName;
+            var e = new FolderEntry
+            {
+                Key = id, StoreID = parent.StoreID, Name = realName, Path = path,
+                NameLower = realName.ToLowerInvariant(), PathLower = path.ToLowerInvariant(),
+                Suggestible = true, Depth = parent.Depth + 1
+            };
+            var all = new List<FolderEntry>(All);
+            int at = all.IndexOf(parent);
+            all.Insert(at < 0 ? all.Count : at + 1, e);
+            // A step-by-step listing under way may already have passed the parent: start it again so it cannot drop the new folder.
+            bool restart = stack != null;
+            var after = onDone;
+            if (restart) { stack = null; onDone = null; stepTimer.Stop(); }
+            All = all;
+            ByKey[e.Key] = e;
+            Save();
+            if (restart && lastCfg != null) BeginBuild(lastCfg, after);
+            return e;
+        }
+        Settings lastCfg;
 
         public FolderEntry Get(string key)
         {

@@ -92,7 +92,10 @@ namespace OutlookQuickFile
             statusLbl.AutoSize = true; statusLbl.Font = bold;
             statusLbl.MaximumSize = new Size(Ui.S(380), Ui.S(22)); statusLbl.AutoEllipsis = true;
             statusLbl.Margin = new Padding(0, Ui.S(7), 0, 0);
-            statusBar.Controls.Add(moveBtn); statusBar.Controls.Add(undoBtn); statusBar.Controls.Add(statusLbl);
+            var newBtn = new Button { Text = "New folder inside…", FlatStyle = FlatStyle.Flat, Size = new Size(Ui.S(170), Ui.S(32)), Margin = new Padding(0, 0, Ui.S(14), 0), TabStop = false, BackColor = SystemColors.Control, UseMnemonic = false };
+            newBtn.Click += (s, e) => NewFolder();
+            statusLbl.MaximumSize = new Size(Ui.S(300), Ui.S(22));
+            statusBar.Controls.Add(moveBtn); statusBar.Controls.Add(undoBtn); statusBar.Controls.Add(newBtn); statusBar.Controls.Add(statusLbl);
             SetButtons();
             Controls.Add(statusBar);
 
@@ -117,8 +120,8 @@ namespace OutlookQuickFile
             var bottom = new Panel { Dock = DockStyle.Bottom, Height = Ui.S(mode == PickMode.AfterSend ? 58 : 26) };
             hint.Dock = DockStyle.Bottom; hint.Height = Ui.S(22); hint.AutoEllipsis = true; hint.UseMnemonic = false; hint.ForeColor = SystemColors.GrayText; hint.Font = small;
             hint.TextAlign = ContentAlignment.MiddleLeft;
-            string keys = mode == PickMode.Move ? "Enter move and close · Ctrl+Enter move & open folder" :
-                          mode == PickMode.GoTo ? "Enter open folder" : "Enter file in the selected folder · Esc keep in Sent Items";
+            string keys = mode == PickMode.Move ? "Enter move · Ctrl+Enter move & open · Ctrl+N new folder" :
+                          mode == PickMode.GoTo ? "Enter open folder · Ctrl+N new folder" : "Enter file in the selected folder · Ctrl+N new folder · Esc keep in Sent Items";
             hint.Text = keys + (mode == PickMode.AfterSend ? "" : " · Esc cancel") + " · right-click pin/hide" + (string.IsNullOrEmpty(status) ? "" : "   |   " + status);
             bottom.Controls.Add(hint);
             if (mode == PickMode.AfterSend)
@@ -166,7 +169,7 @@ namespace OutlookQuickFile
             Controls.Add(title);
 
             KeyDown += OnKey;
-            if (mode != PickMode.AfterSend) Deactivate += (s, e) => { if (Result == null) Close(); };
+            if (mode != PickMode.AfterSend) Deactivate += (s, e) => { if (Result == null && !prompting) Close(); };
             Shown += (s, e) => { statusBar.Visible = mode == PickMode.Move && MoveNow != null; txt.Focus(); };
             Refill();
         }
@@ -220,6 +223,7 @@ namespace OutlookQuickFile
 
             if (q.Length == 0)
             {
+                if (created != null && seen.Add(created.Key)) rows.Add(new Row { E = created, Tag = "new folder" });
                 foreach (var s in sugg) if (seen.Add(s.E.Key)) rows.Add(new Row { E = s.E, Tag = s.Tag });
                 foreach (var k in st.Pinned) { var e = fc.Get(k); if (e != null && seen.Add(k)) rows.Add(new Row { E = e, Tag = "pinned" }); }
                 int n = 0;
@@ -321,6 +325,7 @@ namespace OutlookQuickFile
             {
                 case Keys.Escape: Result = null; Close(); break;
                 case Keys.Enter: Accept(e.Control); break;
+                case Keys.N: if (!e.Control) return; NewFolder(); break;
                 case Keys.Down: if (n > 0) list.SelectedIndex = Math.Min(n - 1, list.SelectedIndex + 1); break;
                 case Keys.Up: if (n > 0) list.SelectedIndex = Math.Max(0, list.SelectedIndex - 1); break;
                 case Keys.PageDown: if (n > 0) list.SelectedIndex = Math.Min(n - 1, list.SelectedIndex + 8); break;
@@ -328,6 +333,108 @@ namespace OutlookQuickFile
                 default: return;
             }
             e.Handled = true; e.SuppressKeyPress = true;
+        }
+
+        // ---- new folder: highlight the parent, Ctrl+N, type the name. The new folder is then highlighted; Enter moves as usual.
+
+        FolderEntry created;      // shown first in the list after it was made
+        string pendingName;       // text that matched no folder: offered as the name once a parent is highlighted
+        bool prompting;           // the name box is open: do not close the popup because it lost focus
+
+        void Say(string text, bool good)
+        {
+            if (statusBar.Visible) ShowStatus(text, good);
+            else { hint.Text = text; hint.ForeColor = good ? Color.FromArgb(16, 110, 16) : Color.FromArgb(170, 20, 20); txt.Focus(); }
+        }
+
+        void NewFolder()
+        {
+            if (list.SelectedIndex < 0)
+            {
+                // Nothing matches what was typed: keep it as the name and ask for the folder that will contain it.
+                string typed = txt.Text.Trim();
+                if (typed.Length == 0) { System.Media.SystemSounds.Beep.Play(); return; }
+                pendingName = typed;
+                txt.Text = "";
+                Say("Highlight the folder that will contain \"" + typed + "\", then press Ctrl+N again.", true);
+                return;
+            }
+            var parent = ((Row)list.Items[list.SelectedIndex]).E;
+            string name;
+            prompting = true;
+            try { name = NameBox.Ask(this, parent, pendingName); }
+            finally { prompting = false; }
+            Activate(); txt.Focus();
+            if (name == null) return;
+            try
+            {
+                bool existed;
+                var e = fc.CreateChild(parent, name, out existed);
+                if (!existed) Log.Action("Folder created", "", e.Path);
+                pendingName = null;
+                created = e;
+                sameQuery = null; // do not put the highlight back on the parent
+                if (txt.Text.Length > 0) txt.Text = ""; else Refill();
+                Say((existed ? "Already there: " : "Created: ") + e.Name + (mode == PickMode.GoTo ? ".  Press Enter to open it." : ".  Press Enter to move."), true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("create folder", ex);
+                Say("Could not create the folder: " + ex.Message, false);
+            }
+        }
+
+        /// <summary>The small box that asks for the new folder's name.</summary>
+        class NameBox : Form
+        {
+            readonly TextBox box = new TextBox();
+            string result;
+
+            public static string Ask(Form owner, FolderEntry parent, string suggested)
+            {
+                using (var f = new NameBox(parent, suggested))
+                {
+                    f.Left = owner.Left + (owner.Width - f.Width) / 2;
+                    f.Top = owner.Top + Ui.S(90);
+                    f.ShowDialog(owner);
+                    return f.result;
+                }
+            }
+
+            NameBox(FolderEntry parent, string suggested)
+            {
+                Text = "New folder";
+                FormBorderStyle = FormBorderStyle.FixedToolWindow; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
+                AutoScaleMode = AutoScaleMode.None;
+                Font = new Font("Segoe UI", 9.5f);
+                ClientSize = new Size(Ui.S(520), Ui.S(150));
+                BackColor = SystemColors.Window;
+                var head = new Label { Text = "New folder inside " + parent.Name, Font = new Font(Font, FontStyle.Bold), AutoSize = false, UseMnemonic = false, AutoEllipsis = true,
+                    Location = new Point(Ui.S(12), Ui.S(10)), Size = new Size(Ui.S(496), Ui.S(22)) };
+                var where = new Label { Text = parent.Path, Font = new Font("Segoe UI", 8.25f), ForeColor = SystemColors.GrayText, AutoSize = false, UseMnemonic = false, AutoEllipsis = true,
+                    Location = new Point(Ui.S(12), Ui.S(32)), Size = new Size(Ui.S(496), Ui.S(18)) };
+                box.Font = new Font("Segoe UI", 12f);
+                box.Location = new Point(Ui.S(12), Ui.S(58)); box.Width = Ui.S(496);
+                box.Text = suggested ?? "";
+                var ok = new Button { Text = "Create", FlatStyle = FlatStyle.Flat, Size = new Size(Ui.S(110), Ui.S(32)), Location = new Point(Ui.S(12), Ui.S(104)),
+                    BackColor = SystemColors.Highlight, ForeColor = SystemColors.HighlightText, Font = new Font(Font, FontStyle.Bold) };
+                ok.FlatAppearance.BorderSize = 0;
+                var cancel = new Button { Text = "Cancel", FlatStyle = FlatStyle.Flat, Size = new Size(Ui.S(100), Ui.S(32)), Location = new Point(Ui.S(130), Ui.S(104)), BackColor = SystemColors.Control };
+                var tip = new Label { Text = "Enter create · Esc cancel", Font = new Font("Segoe UI", 8.25f), ForeColor = SystemColors.GrayText, AutoSize = true, Location = new Point(Ui.S(246), Ui.S(112)) };
+                ok.Click += (s, e) => Done();
+                cancel.Click += (s, e) => Close();
+                Controls.Add(head); Controls.Add(where); Controls.Add(box); Controls.Add(ok); Controls.Add(cancel); Controls.Add(tip);
+                AcceptButton = ok; CancelButton = cancel;
+                Shown += (s, e) => { box.Focus(); box.SelectAll(); };
+            }
+
+            void Done()
+            {
+                string n = box.Text.Trim();
+                if (n.Length == 0) { System.Media.SystemSounds.Beep.Play(); return; }
+                result = n;
+                Close();
+            }
         }
 
         void MoveInPlace()
