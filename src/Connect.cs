@@ -117,7 +117,8 @@ namespace OutlookQuickFile
 
         // ------------------------------------------------------------------ update check
 
-        public const string AppVersion = "1.1.7";
+        // Version = date of the build plus the build number of that day: year.month.day.build
+        public const string AppVersion = "2026.12.07.01";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found
@@ -139,11 +140,11 @@ namespace OutlookQuickFile
                         text = rd.ReadToEnd().Trim();
                     System.Version latest, mine = new System.Version(AppVersion);
                     if (text.Length > 20 || !System.Version.TryParse(text, out latest)) { Log.Write("Update check: unreadable answer"); return; }
-                    Log.Write("Update check: running " + mine + ", latest " + latest);
+                    Log.Write("Update check: running " + AppVersion + ", latest " + text);
                     if (latest <= mine) return;
                     ui.BeginInvoke((MethodInvoker)(() =>
                     {
-                        newVersion = latest.ToString();
+                        newVersion = text; // as written (keeps the leading zeros)
                         Action get = () => Guard("open page", () => System.Diagnostics.Process.Start(HomeUrl));
                         PickerForm.Notice = "Version " + newVersion + " is available - get it";
                         PickerForm.NoticeAction = get;

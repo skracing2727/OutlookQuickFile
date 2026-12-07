@@ -111,9 +111,10 @@ namespace OutlookQuickFile
                     b.Click += (s, e) => act();
                     return b;
                 };
-                sendBar.Controls.Add(mk("File in this folder", 170, true, () => Accept(false)));
-                sendBar.Controls.Add(mk("Keep in Sent Items", 170, false, () => { Result = new PickResult { KeepInSent = true }; Close(); }));
-                sendBar.Controls.Add(mk("Send and delete", 150, false, () => { Result = new PickResult { DeleteSent = true }; Close(); }));
+                sendBar.Controls.Add(mk("File in this folder", 150, true, () => Accept(false)));
+                sendBar.Controls.Add(mk("Keep in Sent Items", 146, false, () => { Result = new PickResult { KeepInSent = true }; Close(); }));
+                sendBar.Controls.Add(mk("Send and delete", 130, false, () => { Result = new PickResult { DeleteSent = true }; Close(); }));
+                sendBar.Controls.Add(mk("New folder inside…", 150, false, () => NewFolder()));
                 Controls.Add(sendBar);
             }
 
