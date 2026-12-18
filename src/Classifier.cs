@@ -219,7 +219,100 @@ namespace OutlookQuickFile
             return !string.IsNullOrEmpty(convId) && conv.TryGetValue(convId, out k) ? k : null;
         }
 
+        /// <summary>true: people first (the 2026-12 ranking). false: the original plain naive Bayes, kept for comparison tests.</summary>
+        public static bool PeopleFirst = true;
+
+        // People first: an address counts the same whether the email was from or to that person, and people
+        // outweigh ordinary words. Words are averaged, so a big folder no longer wins just because it has seen more words.
+        const double PersonWeight = 6, BodyCap = 12, SubjectCap = 6, AttachCap = 3, PriorWeight = 0.5;
+
         public List<Ranked> Rank(Feats f, ICollection<string> candidates, int top)
+        {
+            return PeopleFirst ? RankPeople(f, candidates, top) : RankPlain(f, candidates, top);
+        }
+
+        static string Kind(string t) { int i = t.IndexOf(':'); return i < 0 ? "" : t.Substring(0, i); }
+
+        List<Ranked> RankPeople(Feats f, ICollection<string> candidates, int top)
+        {
+            var res = new List<Ranked>();
+            if (f == null || totalDocs == 0) return res;
+            double V = global.Count + 1;
+
+            // The people in this email (sender and recipients), each once, from or to.
+            var people = new HashSet<string>();
+            foreach (var t in f.Tokens.Keys)
+            {
+                string k = Kind(t);
+                if (k == "f" || k == "r") people.Add(t.Substring(k.Length + 1));
+            }
+            people.RemoveWhere(a => !global.ContainsKey("f:" + a) && !global.ContainsKey("r:" + a));
+            // How telling each person is: someone found in few folders (a student) counts far more than
+            // a colleague copied on mail in many folders.
+            var telling = new Dictionary<string, double>();
+            double tellSum = 0;
+            foreach (var a in people)
+            {
+                int df = 0;
+                foreach (var fmx in folders.Values) if (fmx.Counts.ContainsKey("f:" + a) || fmx.Counts.ContainsKey("r:" + a)) df++;
+                double w = Math.Log((folders.Count + 1.0) / (df + 1.0));
+                telling[a] = w; tellSum += w;
+            }
+
+            // The other clues, in groups. Each group's total weight is capped, so 150 body words cannot drown one person.
+            double bodyW = 0, subjW = 0, attW = 0, domW = 0;
+            foreach (var kv in f.Tokens)
+            {
+                if (!global.ContainsKey(kv.Key)) continue;
+                switch (Kind(kv.Key))
+                {
+                    case "b": bodyW += kv.Value; break;
+                    case "s": subjW += kv.Value; break;
+                    case "a": case "an": attW += kv.Value; break;
+                    case "d": case "rd": domW += kv.Value; break;
+                }
+            }
+            double bodyScale = bodyW > BodyCap ? BodyCap / bodyW : 1;
+            double subjScale = subjW > SubjectCap ? SubjectCap / subjW : 1;
+            double attScale = attW > AttachCap ? AttachCap / attW : 1;
+            double domScale = domW > 2 ? 2 / domW : 1;
+
+            var scores = new List<KeyValuePair<string, double>>();
+            foreach (var key in candidates)
+            {
+                FolderModel fm;
+                if (!folders.TryGetValue(key, out fm) || fm.Docs == 0) continue;
+                double denom = Math.Log(fm.Total + V);
+                double lp = PriorWeight * Math.Log(fm.Docs + 1.0);
+                foreach (var kv in f.Tokens)
+                {
+                    string k = Kind(kv.Key);
+                    if (k == "f" || k == "r" || !global.ContainsKey(kv.Key)) continue;
+                    double scale = k == "b" ? bodyScale : k == "s" ? subjScale : (k == "a" || k == "an") ? attScale : (k == "d" || k == "rd") ? domScale : 1;
+                    int c; fm.Counts.TryGetValue(kv.Key, out c);
+                    lp += scale * kv.Value * (Math.Log(c + 1.0) - denom);
+                }
+                if (tellSum > 0)
+                {
+                    double ps = 0;
+                    foreach (var a in people)
+                    {
+                        int cf, cr; fm.Counts.TryGetValue("f:" + a, out cf); fm.Counts.TryGetValue("r:" + a, out cr);
+                        ps += telling[a] * (Math.Log(cf + cr + 1.0) - denom);
+                    }
+                    lp += PersonWeight * ps / tellSum; // weighted average: copying many people does not multiply their pull
+                }
+                scores.Add(new KeyValuePair<string, double>(key, lp));
+            }
+            if (scores.Count == 0) return res;
+            double max = scores.Max(s => s.Value);
+            double sum = scores.Sum(s => Math.Exp(s.Value - max));
+            foreach (var s in scores.OrderByDescending(s => s.Value).Take(top))
+                res.Add(new Ranked { Key = s.Key, Prob = Math.Exp(s.Value - max) / sum, Reason = Explain(s.Key, f, V) });
+            return res;
+        }
+
+        List<Ranked> RankPlain(Feats f, ICollection<string> candidates, int top)
         {
             var res = new List<Ranked>();
             if (f == null || totalDocs == 0) return res;
@@ -253,10 +346,10 @@ namespace OutlookQuickFile
         {
             var fm = folders[key];
             var best = f.Tokens
-                .Where(kv => fm.Counts.ContainsKey(kv.Key))
+                .Where(kv => Both(fm.Counts, kv.Key) > 0)
                 .Select(kv =>
                 {
-                    int c = fm.Counts[kv.Key], g; global.TryGetValue(kv.Key, out g);
+                    int c = Both(fm.Counts, kv.Key), g = Both(global, kv.Key);
                     double lift = Math.Log((c + 1.0) / (fm.Total + V)) - Math.Log((g + 1.0) / (globalTotal + V));
                     return new { kv.Key, Score = kv.Value * lift };
                 })
@@ -275,6 +368,16 @@ namespace OutlookQuickFile
                 parts.Add(p);
             }
             return string.Join(", ", parts);
+        }
+
+        // A person's count, whether the emails were from or to them (other clues: their own count).
+        static int Both(Dictionary<string, int> d, string t)
+        {
+            int a, b;
+            if (!PeopleFirst || !(t.StartsWith("f:") || t.StartsWith("r:"))) { d.TryGetValue(t, out a); return a; }
+            string addr = t.Substring(2);
+            d.TryGetValue("f:" + addr, out a); d.TryGetValue("r:" + addr, out b);
+            return a + b;
         }
 
         static string Pretty(string t)

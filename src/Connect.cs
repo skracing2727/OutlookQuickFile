@@ -118,7 +118,7 @@ namespace OutlookQuickFile
         // ------------------------------------------------------------------ update check
 
         // Version = date of the build plus the build number of that day: year.month.day.build
-        public const string AppVersion = "2026.12.07.01";
+        public const string AppVersion = "2026.12.18.01";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found
@@ -444,7 +444,10 @@ namespace OutlookQuickFile
             return list;
         }
 
-        internal List<Suggestion> Suggest(object item, string excludeKey)
+        internal List<Suggestion> Suggest(object item, string excludeKey) { return Suggest(item, excludeKey, null); }
+
+        /// <summary>extra: a second email whose people and subject also count (the reply being sent, next to its original).</summary>
+        internal List<Suggestion> Suggest(object item, string excludeKey, object extra)
         {
             var res = new List<Suggestion>();
             var seen = new HashSet<string>();
@@ -452,6 +455,11 @@ namespace OutlookQuickFile
             foreach (var h in St.Hidden) seen.Add(h);
             var f = Features.Extract(item, own);
             if (f == null) return res;
+            if (extra != null && extra != item)
+            {
+                var x = Features.Extract(extra, own, false);
+                if (x != null) foreach (var kv in x.Tokens) if (kv.Key.StartsWith("r:") || kv.Key.StartsWith("s:")) f.Add(kv.Key, kv.Value);
+            }
 
             var ck = Model.ConversationFolder(f.ConvId);
             var ce = Folders.Get(ck);
@@ -640,7 +648,9 @@ namespace OutlookQuickFile
                 if (orig == null && !Cfg.PromptForNewMail) return;
 
                 string origFolder = orig != null ? ParentKey(orig) : null;
-                var sugg = Suggest(orig ?? (object)m, null);
+                var sugg = Suggest(orig ?? (object)m, null, orig != null ? m : null);
+                Log.Write("Send suggestions (" + (orig != null ? "reply/forward" : "new email") + "): " +
+                    string.Join("; ", sugg.Take(3).Select(x => x.E.Name + " [" + x.Tag + "]")));
                 // The original's current folder is usually a fine answer for "where does the sent copy go" unless it's the Inbox.
                 var of = Folders.Get(origFolder);
                 if (of != null && of.Suggestible && !sugg.Any(s => s.E.Key == of.Key))
@@ -658,7 +668,9 @@ namespace OutlookQuickFile
                     res = Pick(PickMode.AfterSend, "File after sending: " + subj, sugg, orig != null);
                 }
                 string sentSubj = ""; try { sentSubj = m.Subject; } catch { }
-                if (res == null || res.KeepInSent) { Log.Action("Sent", sentSubj, "copy kept in Sent Items"); return; }
+                // Popup closed with the X or Esc: nothing was chosen, so the email is not sent and stays open.
+                if (res == null) { cancel = true; Log.Action("Send cancelled", sentSubj, "popup closed without a choice"); return; }
+                if (res.KeepInSent) { Log.Action("Sent", sentSubj, "copy kept in Sent Items"); return; }
                 if (res.DeleteSent) { Log.Action("Sent", sentSubj, "copy put in Deleted Items"); SetProp(m, PropMoveTo, DeleteTag); return; }
                 Log.Action("Sent", sentSubj, "to be filed in " + res.Folder.Path + (res.MoveSent ? "" : " (original only)"));
 

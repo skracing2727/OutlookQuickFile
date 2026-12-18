@@ -122,7 +122,7 @@ namespace OutlookQuickFile
             hint.Dock = DockStyle.Bottom; hint.Height = Ui.S(22); hint.AutoEllipsis = true; hint.UseMnemonic = false; hint.ForeColor = SystemColors.GrayText; hint.Font = small;
             hint.TextAlign = ContentAlignment.MiddleLeft;
             string keys = mode == PickMode.Move ? "Enter move · Ctrl+Enter move & open · Ctrl+N new folder" :
-                          mode == PickMode.GoTo ? "Enter open folder · Ctrl+N new folder" : "Enter file in the selected folder · Ctrl+N new folder · Esc keep in Sent Items";
+                          mode == PickMode.GoTo ? "Enter open folder · Ctrl+N new folder" : "Enter file in the selected folder · Ctrl+N new folder · Esc cancel sending";
             hint.Text = keys + (mode == PickMode.AfterSend ? "" : " · Esc cancel") + " · right-click pin/hide" + (string.IsNullOrEmpty(status) ? "" : "   |   " + status);
             bottom.Controls.Add(hint);
             if (mode == PickMode.AfterSend)
