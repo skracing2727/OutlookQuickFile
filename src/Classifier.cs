@@ -226,6 +226,56 @@ namespace OutlookQuickFile
         // outweigh ordinary words. Words are averaged, so a big folder no longer wins just because it has seen more words.
         const double PersonWeight = 6, BodyCap = 12, SubjectCap = 6, AttachCap = 3, PriorWeight = 0.5;
 
+        // ---- folder names: an email that mentions a folder's name (e.g. a student's full name) points to that folder
+        public static double NameWeight = 10; // tested Dec 2026: 75% -> 79% right folder first
+        static Dictionary<string, string[]> nameWords = new Dictionary<string, string[]>();
+
+        /// <summary>Gives the ranking each folder's name. Words found in many folder names (years, "students") are ignored.</summary>
+        public static void SetFolderNames(IEnumerable<KeyValuePair<string, string>> keyAndName)
+        {
+            var words = new Dictionary<string, string[]>();
+            var df = new Dictionary<string, int>();
+            foreach (var kv in keyAndName)
+            {
+                var w = NameTokens(kv.Value).Distinct().ToArray();
+                words[kv.Key] = w;
+                foreach (var x in w) { int c; df.TryGetValue(x, out c); df[x] = c + 1; }
+            }
+            var res = new Dictionary<string, string[]>();
+            foreach (var kv in words)
+            {
+                var w = kv.Value.Where(x => df[x] <= 3).ToArray();
+                if (w.Length > 0) res[kv.Key] = w;
+            }
+            nameWords = res;
+        }
+
+        static IEnumerable<string> NameTokens(string s)
+        {
+            foreach (Match m in Regex.Matches(Plain(s ?? ""), @"[a-z0-9]+"))
+                if (m.Value.Length >= 3 && !m.Value.All(char.IsDigit)) yield return m.Value;
+        }
+
+        /// <summary>Lower case without accents, so "Angélica" and "Angelica" are the same.</summary>
+        static string Plain(string s)
+        {
+            var d = s.ToLowerInvariant().Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(d.Length);
+            foreach (char c in d) if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark) sb.Append(c);
+            return sb.ToString();
+        }
+
+        /// <summary>0..1: how fully the email names the folder, the subject counting more than the body.</summary>
+        static double NameMatch(string key, HashSet<string> subj, HashSet<string> body)
+        {
+            string[] w;
+            if (!nameWords.TryGetValue(key, out w)) return 0;
+            int inSubj = 0, inBody = 0;
+            foreach (var x in w) { if (subj.Contains(x)) inSubj++; else if (body.Contains(x)) inBody++; }
+            if (inSubj + inBody < w.Length) return 0; // every telling word of the name must be there
+            return inSubj == w.Length ? 1 : 0.5;
+        }
+
         public List<Ranked> Rank(Feats f, ICollection<string> candidates, int top)
         {
             return PeopleFirst ? RankPeople(f, candidates, top) : RankPlain(f, candidates, top);
@@ -272,6 +322,14 @@ namespace OutlookQuickFile
                     case "d": case "rd": domW += kv.Value; break;
                 }
             }
+            var subjWords = new HashSet<string>(); var bodyWords = new HashSet<string>();
+            if (NameWeight > 0)
+                foreach (var t in f.Tokens.Keys)
+                {
+                    string k = Kind(t);
+                    if (k == "s") foreach (var x in NameTokens(t.Substring(2))) subjWords.Add(x);
+                    else if (k == "b" || k == "an") foreach (var x in NameTokens(t.Substring(k.Length + 1))) bodyWords.Add(x);
+                }
             double bodyScale = bodyW > BodyCap ? BodyCap / bodyW : 1;
             double subjScale = subjW > SubjectCap ? SubjectCap / subjW : 1;
             double attScale = attW > AttachCap ? AttachCap / attW : 1;
@@ -302,13 +360,18 @@ namespace OutlookQuickFile
                     }
                     lp += PersonWeight * ps / tellSum; // weighted average: copying many people does not multiply their pull
                 }
+                if (NameWeight > 0) lp += NameWeight * NameMatch(key, subjWords, bodyWords);
                 scores.Add(new KeyValuePair<string, double>(key, lp));
             }
             if (scores.Count == 0) return res;
             double max = scores.Max(s => s.Value);
             double sum = scores.Sum(s => Math.Exp(s.Value - max));
             foreach (var s in scores.OrderByDescending(s => s.Value).Take(top))
-                res.Add(new Ranked { Key = s.Key, Prob = Math.Exp(s.Value - max) / sum, Reason = Explain(s.Key, f, V) });
+            {
+                string why = Explain(s.Key, f, V);
+                if (NameWeight > 0 && NameMatch(s.Key, subjWords, bodyWords) > 0) why = why.Length > 0 ? "names the folder, " + why : "names the folder";
+                res.Add(new Ranked { Key = s.Key, Prob = Math.Exp(s.Value - max) / sum, Reason = why });
+            }
             return res;
         }
 

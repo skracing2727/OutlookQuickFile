@@ -70,6 +70,8 @@ namespace OutlookQuickFile
                 St = State.Load();
                 modelTask = System.Threading.Tasks.Task.Run(() => Classifier.Load(Paths.Model));
                 Folders = new FolderCache(Ns) { SavePath = Paths.Folders };
+                // Suggestions also look at folder names; refresh them whenever the folder list changes.
+                Folders.Changed += () => { try { Classifier.SetFolderNames(Folders.All.Where(x => x.Suggestible).Select(x => new KeyValuePair<string, string>(x.Key, x.Name))); } catch (Exception ex) { Log.Error("folder names", ex); } };
                 ui = new Control();
                 ui.CreateControl();
                 var h = ui.Handle; // force handle so BeginInvoke works
@@ -118,7 +120,7 @@ namespace OutlookQuickFile
         // ------------------------------------------------------------------ update check
 
         // Version = date of the build plus the build number of that day: year.month.day.build
-        public const string AppVersion = "2026.12.18.01";
+        public const string AppVersion = "2026.12.18.02";
         const string VersionUrl = "https://raw.githubusercontent.com/skracing2727/OutlookQuickFile/main/version.txt";
         const string HomeUrl = "https://github.com/skracing2727/OutlookQuickFile";
         string newVersion; // set when a newer version was found
